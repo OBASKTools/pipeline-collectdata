@@ -1,7 +1,7 @@
 
 # Building docker image
 VERSION = "v0.0.7" 
-IM=matentzn/vfb-pipeline-collectdata
+IM=obasktools/pipeline-collectdata
 PW=neo4j/neo
 OUTDIR=~/data/pipeline2
 KB=http://kb.p2.virtualflybrain.org

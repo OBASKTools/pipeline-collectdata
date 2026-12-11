@@ -10,7 +10,7 @@ ARG CONF_BRANCH
 ENV CONF_BASE=/opt/conf_base
 ENV CONF_DIR=${CONF_BASE}/config/collectdata
 
-ENV WORKSPACE=/opt/VFB
+ENV WORKSPACE=/opt/OBASK
 ENV VOLUMEDATA=/out
 ENV VALIDATE=true
 ENV VALIDATESHEX=true
@@ -34,7 +34,7 @@ ENV STAGING=prod
 # ENV PING_SLEEP=120s
 # ENV BUILD_OUTPUT=${WORKSPACE}/build.out
 
-ENV PATH "/opt/VFB/:/opt/VFB/shacl/bin:$PATH"
+ENV PATH "/opt/OBASK/:/opt/OBASK/shacl/bin:$PATH"
 
 # ENV KBuser=neo4j
 # ENV KBserver=http://192.168.0.1:7474
@@ -90,4 +90,4 @@ RUN chmod +x $WORKSPACE/process.sh
 
 COPY /scripts $WORKSPACE/scripts
 
-CMD ["/opt/VFB/process.sh"]
+CMD ["/opt/OBASK/process.sh"]
