@@ -20,12 +20,20 @@ SHACL_DIR=${CONF_DIR}/shacl
 KB_FILE=$OBASK_DOWNLOAD_DIR/kb.owl
 SCRIPTS_DIR=${WORKSPACE}/scripts
 
-# Ontology lists from the project config. Prefer the obask_ names; fall back to the
-# legacy vfb_ names so existing project configs keep working.
-FULLONTOLOGIES_FILE=${CONF_DIR}/obask_fullontologies.txt
-[ -f "${FULLONTOLOGIES_FILE}" ] || FULLONTOLOGIES_FILE=${CONF_DIR}/vfb_fullontologies.txt
-SLICES_FILE=${CONF_DIR}/obask_slices.txt
-[ -f "${SLICES_FILE}" ] || SLICES_FILE=${CONF_DIR}/vfb_slices.txt
+# Ontology lists from the project config. Prefer the obask_ name; fall back to the
+# legacy vfb_ name so existing project configs keep working.
+config_list_file() {
+  if [ -f "${CONF_DIR}/obask_$1" ]; then
+    echo "${CONF_DIR}/obask_$1"
+  elif [ -f "${CONF_DIR}/vfb_$1" ]; then
+    echo "${CONF_DIR}/vfb_$1"
+  else
+    echo "ERROR: ${CONF_DIR}/obask_$1 not found (legacy name vfb_$1 is also accepted)." >&2
+    return 1
+  fi
+}
+FULLONTOLOGIES_FILE=$(config_list_file fullontologies.txt)
+SLICES_FILE=$(config_list_file slices.txt)
 
 ## get remote configs
 echo "Sourcing remote config"
