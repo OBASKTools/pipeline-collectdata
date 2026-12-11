@@ -45,8 +45,15 @@ ENV GITBRANCH=kbold2new_neo4j_v4
 
 RUN pip3 install wheel requests psycopg2 pandas base36 rdflib
 
-RUN apt-get -qq update || apt-get -qq update && \
-apt-get -qq -y install git curl wget default-jdk pigz maven libpq-dev python-dev tree gawk
+# python:3.6 is based on Debian 11 (bullseye), which is end-of-life: its packages
+# (including security updates) now only exist on archive.debian.org, and
+# security.debian.org returns 404 for them. Point apt there before installing.
+RUN sed -i -e 's|http://deb.debian.org/debian-security|http://archive.debian.org/debian-security|g' \
+           -e 's|http://security.debian.org/debian-security|http://archive.debian.org/debian-security|g' \
+           -e 's|http://deb.debian.org/debian|http://archive.debian.org/debian|g' \
+           /etc/apt/sources.list && \
+    (apt-get -qq -o Acquire::Check-Valid-Until=false update || apt-get -qq -o Acquire::Check-Valid-Until=false update) && \
+    apt-get -qq -y install git curl wget default-jdk pigz maven libpq-dev python-dev tree gawk
 
 RUN mkdir $CONF_BASE
 RUN mkdir $WORKSPACE
