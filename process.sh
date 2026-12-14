@@ -41,6 +41,61 @@ source ${CONF_DIR}/config.env
 
 export ROBOT_JAVA_ARGS=${ROBOT_ARGS}
 
+# Per-file ROBOT steps run in parallel. Each parallel job is its own JVM, so it
+# gets a smaller heap than the single whole-pipeline calls, and is capped at 2 CPUs
+# (otherwise every JVM sizes its GC and JIT threads for the whole machine). So
+# PARALLEL_JOBS=N uses about 2N cores. The jobs also run under nice, so they give way
+# to other work on a shared server.
+PARALLEL_JOBS=${PARALLEL_JOBS:-4}
+PARALLEL_ROBOT_ARGS=${PARALLEL_ROBOT_ARGS:--Xmx8G -XX:ActiveProcessorCount=2}
+echo "Parallel jobs: ${PARALLEL_JOBS} (ROBOT heap per job: ${PARALLEL_ROBOT_ARGS})"
+
+# Used inside the per-file functions, which run in child bash processes.
+export WORKSPACE SPARQL_DIR UNSAT_AXIOM_TYPES REMOVE_UNSAT_CAUSING_AXIOMS
+
+# run_parallel FUNCTION FILE...: runs FUNCTION once per file, PARALLEL_JOBS at a
+# time. If any job fails, xargs exits non-zero and set -e stops the pipeline.
+run_parallel() {
+  local fn=$1
+  shift
+  [ $# -gt 0 ] || return 0
+  printf '%s\0' "$@" | ROBOT_JAVA_ARGS="${PARALLEL_ROBOT_ARGS}" \
+    nice -n 10 xargs -0 -r -n1 -P "${PARALLEL_JOBS}" bash -ec "${fn} \"\$1\"" _
+}
+
+# Merge one input ontology (resolving imports) and extract its seed terms, in one JVM.
+# A .owl.gz input is written out as <name>.owl.gz.owl.
+merge_and_extract_seed() {
+  local in=$1 out start=$SECONDS
+  case "$in" in
+    *.owl.gz) out="$in.owl" ;;
+    *) out="$in" ;;
+  esac
+  echo "Merging and extracting seed: $in"
+  "${WORKSPACE}/robot" merge --input "$in" --output "$out.tmp.owl" \
+    query -f csv --query "${SPARQL_DIR}/terms.sparql" "${out}_terms.txt"
+  mv "$out.tmp.owl" "$out"
+  echo "Done merging: $in ($((SECONDS - start))s)"
+}
+
+# Optionally remove the possible causes of unsatisfiability from one ontology, then
+# write it as Turtle (<name>.owl.ttl), in one JVM.
+remove_unsat_and_convert() {
+  local i=$1 start=$SECONDS
+  echo "Processing: $i"
+  if [ "$REMOVE_UNSAT_CAUSING_AXIOMS" = true ]; then
+    # shellcheck disable=SC2086 # UNSAT_AXIOM_TYPES is one space-separated argument
+    "${WORKSPACE}/robot" remove --input "$i" --term "http://www.w3.org/2002/07/owl#Nothing" --axioms logical --preserve-structure false \
+      remove --axioms "${UNSAT_AXIOM_TYPES}" --preserve-structure false --output "$i.tmp.owl" \
+      convert -f ttl --output "$i.ttl"
+    mv "$i.tmp.owl" "$i"
+  else
+    "${WORKSPACE}/robot" convert --input "$i" -f ttl --output "$i.ttl"
+  fi
+  echo "Done: $i ($((SECONDS - start))s)"
+}
+export -f merge_and_extract_seed remove_unsat_and_convert
+
 echo "** Collecting Data! **"
 
 echo 'START' >> ${WORKSPACE}/tick.out
@@ -148,31 +203,20 @@ if [ "$EXPORT_KB_TO_OWL" = true ]; then
 ## end if [ "$EXPORT_KB_TO_OWL" = true ]
 fi
 
-echo 'Merging all input ontologies.'
+echo 'Merging all input ontologies and extracting seeds for the slices.'
 cd $OBASK_DOWNLOAD_DIR
-for i in *.owl; do
-    [ -f "$i" ] || break
-    echo "Merging: "$i
-    ${WORKSPACE}/robot merge --input $i -o "$i.tmp.owl" && mv "$i.tmp.owl" "$i"
-done
-for i in *.owl.gz; do
-    [ -f "$i" ] || break
-    echo "Merging: "$i
-    ${WORKSPACE}/robot merge --input $i -o "$i.tmp.owl" && mv "$i.tmp.owl" "$i.owl"
-done
+shopt -s nullglob
+run_parallel merge_and_extract_seed *.owl *.owl.gz
+shopt -u nullglob
+
+echo "OBASK_TIME:"
+date
 
 echo 'Copy all OWL files to output directory..'
 cp $OBASK_DOWNLOAD_DIR/*.owl $OBASK_FINAL
-cp $OBASK_DOWNLOAD_DIR/*.owl $OBASK_DEBUG_DIR
-
-echo 'Creating slices for external ontologies: Extracting seeds.'
-cd $OBASK_DOWNLOAD_DIR
-for i in *.owl; do
-    [ -f "$i" ] || break
-    seedfile=$i"_terms.txt"
-    echo "Extracting seed from: "$i
-    ${WORKSPACE}/robot query -f csv -i $i --query ${SPARQL_DIR}/terms.sparql $seedfile
-done
+if [ "$BUILD_DEBUG_ARTIFACTS" = true ]; then
+  cp $OBASK_DOWNLOAD_DIR/*.owl $OBASK_DEBUG_DIR
+fi
 
 cat *_terms.txt | sort | uniq > ${OBASK_FINAL}/seed.txt
 
@@ -187,32 +231,37 @@ for i in *.owl; do
     mod=$i"_module.owl"
     ${WORKSPACE}/robot extract -i $i -T ${OBASK_FINAL}/seed.txt --method BOT -o $mod
     cp $mod $OBASK_FINAL
-    cp $mod $OBASK_DEBUG_DIR
+    if [ "$BUILD_DEBUG_ARTIFACTS" = true ]; then
+      cp $mod $OBASK_DEBUG_DIR
+    fi
 done
 
 echo "OBASK_TIME:"
 date
 
-echo 'Create debugging files for pipeline..'
-cd $OBASK_DEBUG_DIR
-robot merge --inputs "*.owl" remove --axioms "disjoint" --output $OBASK_FINAL_DEBUG/obask-dependencies-merged.owl
-if [ "$EXPORT_KB_TO_OWL" = true ]; then
-  robot merge -i kb.owl -i fbbt.owl --output $OBASK_FINAL_DEBUG/obask-kb_fbbt.owl
-fi
-robot reason --reasoner ELK --input $OBASK_FINAL_DEBUG/obask-dependencies-merged.owl --output $OBASK_FINAL_DEBUG/obask-dependencies-reasoned.owl
+echo "Build debugging files: "$BUILD_DEBUG_ARTIFACTS
+if [ "$BUILD_DEBUG_ARTIFACTS" = true ]; then
+  echo 'Create debugging files for pipeline..'
+  cd $OBASK_DEBUG_DIR
+  robot merge --inputs "*.owl" remove --axioms "disjoint" --output $OBASK_FINAL_DEBUG/obask-dependencies-merged.owl
+  if [ "$EXPORT_KB_TO_OWL" = true ]; then
+    robot merge -i kb.owl -i fbbt.owl --output $OBASK_FINAL_DEBUG/obask-kb_fbbt.owl
+  fi
+  robot reason --reasoner ELK --input $OBASK_FINAL_DEBUG/obask-dependencies-merged.owl --output $OBASK_FINAL_DEBUG/obask-dependencies-reasoned.owl
 
-
-if [ "$REMOVE_UNSAT_CAUSING_AXIOMS" = true ]; then
-  echo 'Removing all possible sources for unsatisfiable classes and inconsistency...'
-  cd $OBASK_FINAL
-  for i in *.owl; do
-      [ -f "$i" ] || break
-      echo "Processing: "$i
-      ${WORKSPACE}/robot remove --input $i --term "http://www.w3.org/2002/07/owl#Nothing" --axioms logical --preserve-structure false \
-        remove --axioms "${UNSAT_AXIOM_TYPES}" --preserve-structure false -o "$i.tmp.owl"
-      mv "$i.tmp.owl" "$i"
-  done
+  echo "OBASK_TIME:"
+  date
 fi
+
+echo "Remove unsat-causing axioms: "$REMOVE_UNSAT_CAUSING_AXIOMS
+echo 'Removing all possible sources for unsatisfiable classes and inconsistency (if enabled) and converting all OWL files to TTL...'
+cd $OBASK_FINAL
+shopt -s nullglob
+run_parallel remove_unsat_and_convert *.owl
+shopt -u nullglob
+
+echo "OBASK_TIME:"
+date
 
 echo "Crawl bibliographic data: "$COLLECT_BIBLIO_DATA
 if [ "$COLLECT_BIBLIO_DATA" = true ]; then
@@ -225,25 +274,18 @@ if [ "$COLLECT_BIBLIO_DATA" = true ]; then
       bib=${i/.owl/_biblio.owl}
       ${WORKSPACE}/robot query --input $i --query ${SPARQL_DIR}/select_hasDbXref_relations.sparql $terms
       python3 ${SCRIPTS_DIR}/biblio_crawler.py $i $terms $bib
+      ${WORKSPACE}/robot convert --input $bib -f ttl --output $bib".ttl"
   done
 fi
 
-echo 'Converting all OWL files to gzipped TTL'
+if [ -f "$OBASK_FINAL/kb.owl.ttl" ] && [ "$VALIDATE" = true ] && [ "$VALIDATESHACL" = true ]; then
+  echo "Validating KB with SHACL.."
+  shaclvalidate.sh -datafile "$OBASK_FINAL/kb.owl.ttl" -shapesfile $SHACL_DIR/kb.shacl > $OBASK_FINAL/validation.txt
+fi
+
+echo 'Compressing TTL files'
 cd $OBASK_FINAL
-for i in *.owl; do
-    [ -f "$i" ] || break
-    echo "Processing: "$i
-    ${WORKSPACE}/robot convert --input $i -f ttl --output $i".ttl"
-    if [ "$i" == "kb.owl" ] && [ "$VALIDATE" = true ]; then
-      if [ "$VALIDATESHACL" = true ]; then
-        echo "Validating KB with SHACL.."
-        shaclvalidate.sh -datafile "$i.ttl" -shapesfile $SHACL_DIR/kb.shacl > $OBASK_FINAL/validation.txt
-      fi
-    fi
-done
-
-
-gzip -f *.ttl
+pigz -f *.ttl
 
 echo "End: obask-pipeline-collectdata"
 echo "OBASK_TIME:"

@@ -24,6 +24,16 @@ ENV REMOVE_UNSAT_CAUSING_AXIOMS=true
 # ReflexiveObjectProperty IrrefexiveObjectProperty ObjectPropertyDomain ObjectPropertyRange
 # DisjointObjectProperties FunctionalDataProperty DataPropertyDomain DataPropertyRange DisjointDataProperties"
 
+# Merged/reasoned debugging files in /out/obask_debugging. Nothing downstream reads
+# them and they take several minutes to build, so they are off by default.
+ENV BUILD_DEBUG_ARTIFACTS=false
+
+# How many per-file ROBOT jobs run at once, and the JVM options each one gets
+# (heap, and a 2-CPU cap so N jobs use about 2N cores). Can be overridden in the
+# project's config.env.
+ENV PARALLEL_JOBS=4
+ENV PARALLEL_ROBOT_ARGS="-Xmx8G -XX:ActiveProcessorCount=2"
+
 ENV UNSAT_AXIOM_TYPES="DisjointClasses DisjointUnion DifferentIndividuals DisjointObjectProperties DisjointDataProperties"
 
 # FOR STAGING, CURRENTLY ONLY prod and dev are supported. If set to dev
